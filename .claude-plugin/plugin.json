@@ -1,30 +1,35 @@
 {
   "name": "send-to-antigravity",
   "displayName": "Send to Antigravity",
-  "version": "1.0.0",
-  "description": "对话下方的按钮：把最近几轮对话文字发到 Antigravity 的新对话里，或只复制到剪贴板；右键可以只发选中的文字。不经过模型",
+  "version": "1.1.0",
+  "description": "Buttons above the prompt that send the recent conversation to a new Antigravity conversation, or copy it for any other agent; a right-click item sends only the selected text. No model turn. 一键把最近几轮对话发到 Antigravity，或只复制；右键可以只发选中的文字。不经过模型。",
   "author": {
     "name": "LYJ-1203"
   },
   "types": "./types/index.d.ts",
   "userConfig": {
+    "language": {
+      "type": "string",
+      "title": "Language / 语言",
+      "description": "Language of the buttons, the messages and the text that is sent: en or zh. 按钮、提示和发送内容的语言：en 英文，zh 中文。",
+      "default": "en",
+      "options": ["en", "zh"]
+    },
     "turns": {
       "type": "number",
-      "title": "发几轮",
-      "description": "每次带上最近几轮对话，1 到 10",
+      "title": "Turns / 发几轮",
+      "description": "How many recent turns to include, 1 to 10. 每次带上最近几轮对话，1 到 10。",
       "default": 3
     },
     "ask": {
       "type": "string",
-      "title": "请它做什么",
-      "description": "点“发到 Antigravity”或“只复制”时，写在对话记录前面的要求",
-      "default": "请用通俗易懂的大白话，把【最后一条 Claude 回复】重新讲一遍：先说结论，少用术语，用到术语时顺手解释。讲完后我会接着追问。"
+      "title": "Request / 请它做什么",
+      "description": "What the other agent is asked to do with the conversation. Leave it unset for the default: explain the last Claude reply in plain language. 两个按钮附带的要求；不填就用默认的（用大白话重讲最后一条回复）。"
     },
     "selection_ask": {
       "type": "string",
-      "title": "选中文字时请它做什么",
-      "description": "右键“把选中的文字发到 Antigravity”时，写在最前面的要求",
-      "default": "请用通俗易懂的大白话，解释【选中的文字】在说什么：先说结论，少用术语，用到术语时顺手解释。如果后面附了对话记录，它只是帮你理解上下文。讲完后我会接着追问。"
+      "title": "Request for a selection / 选中文字时请它做什么",
+      "description": "What is asked when only the selected text is sent. Leave it unset for the default: explain the selection in plain language. 右键发送选中文字时附带的要求；不填就用默认的。"
     }
   }
 }

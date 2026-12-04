@@ -22,6 +22,10 @@ const MENU = {
   component: 'ContextMenu',
 } as const
 
+// The mod speaks English unless `language` says `zh`. The tests that read its
+// Chinese words run under this; the English ones are at the end of the file.
+const ZH = { options: { language: 'zh' } } as const
+
 // A row as `$.session.messages()` answers it; `tools` is how many tool calls
 // an assistant row holds.
 const row = (role: 'user' | 'assistant', text: string, tools = 0) => ({
@@ -182,7 +186,7 @@ const started = (seen: ReturnType<typeof stage>) =>
 const sentPrompt = (seen: ReturnType<typeof stage>) =>
   started(seen)?.argv.at(-1) ?? ''
 
-test('the band draws both buttons on every surface', async $ => {
+test('the band draws both buttons on every surface', ZH, async $ => {
   for (const surface of ['terminal', 'desktop', 'vscode', 'mobile'] as const) {
     const ui = await $.ui.mount({ ...BAND, surface })
     const send = await ui.find({ type: 'Button', key: 'send' })
@@ -194,7 +198,7 @@ test('the band draws both buttons on every surface', async $ => {
   }
 })
 
-test('a press starts an Antigravity conversation from the last three turns', async ($, on) => {
+test('a press starts an Antigravity conversation from the last three turns', ZH, async ($, on) => {
   const seen = stage(on)
   const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
 
@@ -231,7 +235,7 @@ test('a press starts an Antigravity conversation from the last three turns', asy
   await ui.unmount()
 })
 
-test('the copy button puts the same text on the clipboard and sends nothing', async ($, on) => {
+test('the copy button puts the same text on the clipboard and sends nothing', ZH, async ($, on) => {
   const seen = stage(on)
   const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
 
@@ -249,7 +253,7 @@ test('the copy button puts the same text on the clipboard and sends nothing', as
 
 test(
   'the settings say how many turns go and what is asked',
-  { options: { turns: 1, ask: '翻译成英文。' } },
+  { options: { language: 'zh', turns: 1, ask: '翻译成英文。' } },
   async ($, on) => {
     const seen = stage(on)
     const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
@@ -264,7 +268,7 @@ test(
   },
 )
 
-test('a right-click on selected text sends that text, the turns behind it', async ($, on) => {
+test('a right-click on selected text sends that text, the turns behind it', ZH, async ($, on) => {
   const seen = stage(on)
   const ui = await $.ui.mount({
     ...MENU,
@@ -293,7 +297,7 @@ test('a right-click on selected text sends that text, the turns behind it', asyn
 
 test(
   'what is asked about a selection is a setting of its own',
-  { options: { selection_ask: '把这一段翻译成英文。' } },
+  { options: { language: 'zh', selection_ask: '把这一段翻译成英文。' } },
   async ($, on) => {
     const seen = stage(on)
     const ui = await $.ui.mount({
@@ -309,7 +313,7 @@ test(
   },
 )
 
-test('a selection goes alone where no question has an answer yet', async ($, on) => {
+test('a selection goes alone where no question has an answer yet', ZH, async ($, on) => {
   const seen = stage(on, { rows: [row('user', '刚问的问题')] })
   const ui = await $.ui.mount({
     ...MENU,
@@ -324,7 +328,7 @@ test('a selection goes alone where no question has an answer yet', async ($, on)
   await ui.unmount()
 })
 
-test('a right-click on no selection adds no row to the menu', async $ => {
+test('a right-click on no selection adds no row to the menu', ZH, async $ => {
   for (const props of [{}, { selection: { text: '   ' } }]) {
     const ui = await $.ui.mount({ ...MENU, props })
 
@@ -333,7 +337,7 @@ test('a right-click on no selection adds no row to the menu', async $ => {
   }
 })
 
-test('progress notes before tool calls are left out of an answered turn', async ($, on) => {
+test('progress notes before tool calls are left out of an answered turn', ZH, async ($, on) => {
   const seen = stage(on)
   const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
 
@@ -344,7 +348,7 @@ test('progress notes before tool calls are left out of an answered turn', async 
   await ui.unmount()
 })
 
-test('a long text before a tool call stays, as an answer', async ($, on) => {
+test('a long text before a tool call stays, as an answer', ZH, async ($, on) => {
   const long = '解释'.repeat(200)
   const seen = stage(on, {
     rows: [
@@ -363,7 +367,7 @@ test('a long text before a tool call stays, as an answer', async ($, on) => {
   await ui.unmount()
 })
 
-test('a question Claude is still working on is left out behind an answered one', async ($, on) => {
+test('a question Claude is still working on is left out behind an answered one', ZH, async ($, on) => {
   const seen = stage(on, {
     rows: [
       row('user', '已答的问题'),
@@ -385,7 +389,7 @@ test('a question Claude is still working on is left out behind an answered one',
   await ui.unmount()
 })
 
-test('with no answer anywhere yet, the progress notes are what is sent', async ($, on) => {
+test('with no answer anywhere yet, the progress notes are what is sent', ZH, async ($, on) => {
   const seen = stage(on, {
     rows: [
       row('user', '问题'),
@@ -402,7 +406,7 @@ test('with no answer anywhere yet, the progress notes are what is sent', async (
   await ui.unmount()
 })
 
-test('the outcome leaves the band after a while', async ($, on) => {
+test('the outcome leaves the band after a while', ZH, async ($, on) => {
   const seen = stage(on)
   const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
 
@@ -414,7 +418,7 @@ test('the outcome leaves the band after a while', async ($, on) => {
   await ui.unmount()
 })
 
-test('with Antigravity neither running nor starting, the text is only copied', async ($, on) => {
+test('with Antigravity neither running nor starting, the text is only copied', ZH, async ($, on) => {
   const seen = stage(on, { hasHub: false })
   const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
 
@@ -434,7 +438,7 @@ test('with Antigravity neither running nor starting, the text is only copied', a
 for (const rules of [['zdr'], 'unknown'] as const) {
   const name = rules === 'unknown' ? 'one not yet known' : 'a data rule'
 
-  test(`under ${name}, nothing is sent`, async ($, on) => {
+  test(`under ${name}, nothing is sent`, ZH, async ($, on) => {
     const seen = stage(on, { rules })
     const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
 
@@ -447,7 +451,7 @@ for (const rules of [['zdr'], 'unknown'] as const) {
   })
 }
 
-test('a refusal from Antigravity is told with its reason', async ($, on) => {
+test('a refusal from Antigravity is told with its reason', ZH, async ($, on) => {
   const seen = stage(on, { isRefused: true })
   const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
 
@@ -460,7 +464,7 @@ test('a refusal from Antigravity is told with its reason', async ($, on) => {
   await ui.unmount()
 })
 
-test('an engine that cannot mask keys sends and copies nothing, and says so', async ($, on) => {
+test('an engine that cannot mask keys sends and copies nothing, and says so', ZH, async ($, on) => {
   const seen = stage(on, { isOutdated: true })
   const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
 
@@ -472,7 +476,7 @@ test('an engine that cannot mask keys sends and copies nothing, and says so', as
   await ui.unmount()
 })
 
-test('a long conversation is cut to what fits, newest kept', async ($, on) => {
+test('a long conversation is cut to what fits, newest kept', ZH, async ($, on) => {
   const long = '长'.repeat(50000)
   const seen = stage(on, {
     rows: [
@@ -496,7 +500,7 @@ test('a long conversation is cut to what fits, newest kept', async ($, on) => {
   await ui.unmount()
 })
 
-test('a session with no answered question sends nothing', async ($, on) => {
+test('a session with no answered question sends nothing', ZH, async ($, on) => {
   const seen = stage(on, { rows: [row('user', '刚问的问题')] })
   const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
 
@@ -505,5 +509,115 @@ test('a session with no answered question sends nothing', async ($, on) => {
   expect(seen.runs).toEqual([])
   expect(seen.copied).toBe('')
   expect(seen.toasts.at(-1)).toBe('这个对话里还没有可以发送的问答。')
+  await ui.unmount()
+})
+
+// English: what the mod speaks when `language` is left alone.
+
+test('with no language chosen, the buttons and the menu row read in English', async $ => {
+  const band = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  const send = await band.find({ type: 'Button', key: 'send' })
+  const copy = await band.find({ type: 'Button', key: 'copy' })
+
+  expect(send?.props.label).toBe('Send to Antigravity')
+  expect(copy?.props.label).toBe('Copy only')
+  await band.unmount()
+
+  const menu = await $.ui.mount({
+    ...MENU,
+    props: { selection: { text: 'some words' } },
+  })
+  const row = await menu.find({ type: 'Button', key: 'explain' })
+
+  expect(row?.text).toContain('Send selection to Antigravity')
+  await menu.unmount()
+})
+
+test('in English, a press sends the turns under English words', async ($, on) => {
+  const seen = stage(on)
+  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+
+  await ui.press({ key: 'send' })
+
+  const prompt = sentPrompt(seen)
+
+  expect(started(seen)?.argv).toContain('--title=Claude handoff: 做按钮')
+  expect(prompt).toStartWith(
+    'Below is part of a conversation I had in Claude Code (the last 3 turns, text only, no tool output).\nIt is background material only',
+  )
+  expect(prompt).toContain('Please explain the last Claude reply in plain language')
+  expect(prompt).toContain(
+    '══════ Conversation record: start ══════\n\n[Me]\n第一个问题\n\n[Claude]\n第一个回答',
+  )
+  expect(prompt).toEndWith(
+    '[Me]\n做按钮\n\n[Claude]\n第三个回答\n\n══════ Conversation record: end ══════',
+  )
+  expect(prompt).not.toContain('【')
+  expect(seen.toasts.at(-1)).toStartWith('Sent to Antigravity (3 turns, about ')
+  await ui.unmount()
+})
+
+test(
+  'in English, one turn is counted as one turn',
+  { options: { turns: 1 } },
+  async ($, on) => {
+    const seen = stage(on)
+    const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+
+    await ui.press({ key: 'copy' })
+
+    expect(seen.copied).toContain('(the last 1 turn, text only')
+    expect(seen.toasts.at(-1)).toStartWith('Copied (1 turn, about ')
+    await ui.unmount()
+  },
+)
+
+test('in English, a selection goes between English marks under its own request', async ($, on) => {
+  const seen = stage(on)
+  const ui = await $.ui.mount({
+    ...MENU,
+    props: { selection: { text: 'a hard sentence' } },
+  })
+
+  await ui.press({ key: 'explain' })
+
+  const prompt = sentPrompt(seen)
+
+  expect(started(seen)?.argv).toContain('--title=Claude excerpt: a hard sentence')
+  expect(prompt).toStartWith(
+    'Below is a piece of text I selected from a conversation in Claude Code, followed by the last 3 turns of that conversation',
+  )
+  expect(prompt).toContain('Please explain in plain language what the selected text says')
+  expect(prompt).toContain(
+    '══════ Selected text: start ══════\n\na hard sentence\n\n══════ Selected text: end ══════',
+  )
+  expect(seen.toasts.at(-1)).toStartWith('Sent the selection to Antigravity (about ')
+  await ui.unmount()
+})
+
+test(
+  'a request the person wrote is used whatever the language',
+  { options: { ask: 'Translate it into French.' } },
+  async ($, on) => {
+    const seen = stage(on)
+    const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+
+    await ui.press({ key: 'send' })
+
+    expect(sentPrompt(seen)).toContain('\n\nTranslate it into French.\n\n')
+    expect(sentPrompt(seen)).not.toContain('Please explain the last Claude reply')
+    await ui.unmount()
+  },
+)
+
+test('in English, a failure is told in English', async ($, on) => {
+  const seen = stage(on, { hasHub: false })
+  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+
+  await ui.press({ key: 'send' })
+
+  expect(seen.toasts.at(-1)).toBe(
+    'Could not reach Antigravity. The text is on the clipboard, to paste by hand.',
+  )
   await ui.unmount()
 })
