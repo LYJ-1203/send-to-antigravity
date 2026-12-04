@@ -1,0 +1,8 @@
+{
+  "name": "send-to-antigravity",
+  "owner": { "name": "LYJ-1203" },
+  "metadata": {
+    "description": "Send to Antigravity: a Claude Code mod that hands the recent conversation to Google Antigravity, or copies it for any other agent, with no model turn."
+  },
+  "plugins": [{ "name": "send-to-antigravity", "source": "./" }]
+}
