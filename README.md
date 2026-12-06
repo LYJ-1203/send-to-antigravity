@@ -39,6 +39,7 @@ Conversations you open afterwards have the buttons. One that was already open ne
 ## What is sent
 
 - What you asked and Claude's final replies. Tool output, thinking and the progress notes Claude writes while it works are left out.
+- In a long conversation that Claude Code has compacted, your question may no longer be in the record. The replies are still sent, under the request as the compaction summary records it.
 - Keys and tokens in the text are masked. This is best effort, not a guarantee.
 - "Send to Antigravity" and the right-click item also put the text on the clipboard, so you can paste it by hand if the send fails.
 
@@ -154,6 +155,7 @@ claude plugin install send-to-antigravity --marketplace LYJ-1203/send-to-antigra
 ### 发出去的是什么
 
 - 你的提问和 Claude 的最终回复。工具输出、思考过程、Claude 干活途中的进度话都不发。
+- 对话太长被 Claude Code 自动压缩后，你的提问可能已经不在记录里。这时回复照样发，提问的位置换成压缩摘要记下的最初要求。
 - 内容里的密钥和令牌会尽量打码。这是尽力而为，不保证全部识别。
 - “发到 Antigravity”和右键菜单同时会把内容复制到剪贴板，万一没发成功可以手动粘贴。
 

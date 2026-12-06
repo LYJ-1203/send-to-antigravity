@@ -1,7 +1,7 @@
 {
   "name": "send-to-antigravity",
   "displayName": "Send to Antigravity",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "Buttons above the prompt that send the recent conversation to a new Antigravity conversation, or copy it for any other agent; a right-click item sends only the selected text. No model turn. 一键把最近几轮对话发到 Antigravity，或只复制；右键可以只发选中的文字。不经过模型。",
   "author": {
     "name": "LYJ-1203"

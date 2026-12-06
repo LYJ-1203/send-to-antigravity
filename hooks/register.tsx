@@ -55,6 +55,8 @@ type Words = {
   spareCopied: string
   spareNotCopied: string
   notCopied: string
+  fromSummary: string
+  noQuestion: string
   introTurns: (turns: number) => string
   introSelection: (turns: number) => string
   cutBefore: (chars: number) => string
@@ -101,6 +103,9 @@ const EN: Words = {
   spareCopied: 'The text is on the clipboard, to paste by hand.',
   spareNotCopied: 'The text could not be copied to the clipboard either.',
   notCopied: 'Could not copy to the clipboard.',
+  fromSummary:
+    '(This conversation is long and its start was compacted, so the question itself is no longer in the record. Below is the original request as the compaction summary records it.)',
+  noQuestion: '(The question behind this reply is no longer in the record.)',
   introTurns: turns =>
     `Below is part of a conversation I had in Claude Code (the last ${plural(turns, 'turn')}, text only, no tool output).`,
   introSelection: turns =>
@@ -154,6 +159,9 @@ const ZH: Words = {
   spareCopied: '内容已复制到剪贴板，可以手动粘贴。',
   spareNotCopied: '内容也没能复制到剪贴板。',
   notCopied: '没能复制到剪贴板。',
+  fromSummary:
+    '（这个对话很长，开头已被自动压缩，原始提问不在记录里了。下面是压缩摘要记下的最初要求。）',
+  noQuestion: '（这段回复对应的提问已经不在记录里了。）',
   introTurns: turns =>
     `下面是我在 Claude Code 里的一段对话记录（最近 ${turns} 轮，只有文字，不含工具输出）。`,
   introSelection: turns =>
@@ -176,8 +184,11 @@ const ZH: Words = {
 }
 
 type Settings = { turns: number; ask: string; selectionAsk: string; words: Words }
-type Turn = { asked: string; reply: string }
+// `isLost`: the question itself is not among the rows; `asked` is then what a
+// compaction summary recorded of the request, or nothing.
+type Turn = { asked: string; reply: string; isLost?: true }
 type Draft = { asked: string; answers: string[]; asides: string[] }
+type Picked = { turns: Turn[]; orphan: Turn | undefined }
 type Packet = { prompt: string; turns: Turn[] }
 type Hub = { address: string; token: string }
 type Say = (text: string) => Promise<void>
@@ -216,8 +227,15 @@ const NOT_TYPED = [
   /^This session is being continued from a previous conversation/,
 ]
 
+// A long conversation is compacted: its start becomes one row of summary, and
+// the question an answer belongs to may then be nowhere but in that summary.
+const SUMMARY = /^This session is being continued from a previous conversation/
+const REQUEST = /1\.\s*Primary Request and Intent:\s*([\s\S]*?)\n\s*2\.\s/
+// The mark the desktop app puts ahead of a reply that quotes an earlier one.
+const REPLY_MARK = /^<!-- reply \d+ -->\s*/
+
 const typedWords = (text: string): string => {
-  const plain = text.replace(REMINDER, '').trim()
+  const plain = text.replace(REMINDER, '').trim().replace(REPLY_MARK, '')
   const folded = FOLDED.exec(plain)?.[1]
 
   if (folded !== undefined) {
@@ -230,13 +248,16 @@ const typedWords = (text: string): string => {
 // A turn is what the person asked and what Claude answered: the text it wrote
 // once its tool calls were over. What it said on the way is sent only when no
 // turn has an answer yet; tool calls and their output have no text at all.
-const pickTurns = (rows: readonly SessionMessage[], count: number): Turn[] => {
+const pickTurns = (rows: readonly SessionMessage[], count: number): Picked => {
   const drafts: Draft[] = []
+  // What Claude wrote before any question in these rows: the rest of a turn
+  // whose question was compacted away, or lies before the rows read.
+  const head: Draft = { asked: '', answers: [], asides: [] }
   let pending: string[] = []
 
   for (const row of rows) {
     const said = row.text.trim()
-    const draft = drafts.at(-1)
+    const draft = drafts.at(-1) ?? head
 
     if (row.role === 'user') {
       // A row of tool results has no text. Any other row (a prompt, a notice,
@@ -245,19 +266,21 @@ const pickTurns = (rows: readonly SessionMessage[], count: number): Turn[] => {
         continue
       }
 
-      draft?.answers.push(...pending)
+      draft.answers.push(...pending)
       pending = []
+
+      if (drafts.length === 0 && SUMMARY.test(said)) {
+        head.asked = REQUEST.exec(said)?.[1]?.trim() ?? ''
+
+        continue
+      }
+
       const asked = typedWords(row.text)
 
       if (asked !== '') {
         drafts.push({ asked, answers: [], asides: [] })
       }
 
-      continue
-    }
-
-    // A reply whose question lies before the window is left out with it.
-    if (draft === undefined) {
       continue
     }
 
@@ -284,16 +307,24 @@ const pickTurns = (rows: readonly SessionMessage[], count: number): Turn[] => {
     }
   }
 
-  drafts.at(-1)?.answers.push(...pending)
+  ;(drafts.at(-1) ?? head).answers.push(...pending)
   const isAnswered = drafts.some(draft => draft.answers.length > 0)
-
-  return drafts
+  const turns = drafts
     .map(({ asked, answers, asides }) => ({
       asked,
       reply: (isAnswered ? answers : asides).join('\n\n'),
     }))
     .filter(turn => turn.reply !== '')
     .slice(-count)
+  const left = (head.answers.length > 0 ? head.answers : head.asides).join(
+    '\n\n',
+  )
+
+  return {
+    turns,
+    orphan:
+      left === '' ? undefined : { asked: head.asked, reply: left, isLost: true },
+  }
 }
 
 // Cuts by whole characters, so no emoji is split.
@@ -335,7 +366,14 @@ const buildPrompt = (
 ): string => {
   const record = turns
     .map(turn => {
-      const asked = clip(turn.asked, MAX_ASKED, 'ends', words)
+      const kept = clip(turn.asked, MAX_ASKED, 'ends', words)
+      // A question that is gone is said to be gone, with what is known of it.
+      const asked =
+        turn.isLost !== true
+          ? kept
+          : kept === ''
+            ? words.noQuestion
+            : `${words.fromSummary}\n${kept}`
       // An answer's conclusion is at its end: that is the part kept.
       const reply = clip(turn.reply, MAX_REPLY, 'tail', words)
 
@@ -373,7 +411,7 @@ const recentTurns = async (
   $: EngineInterface,
   count: number,
 ): Promise<Turn[]> => {
-  let turns: Turn[] = []
+  let picked: Picked = { turns: [], orphan: undefined }
 
   for (const last of WINDOWS) {
     const rows = await $.session.messages({ last })
@@ -382,14 +420,17 @@ const recentTurns = async (
       break
     }
 
-    turns = pickTurns(rows, count)
+    picked = pickTurns(rows, count)
 
-    if (turns.length >= count || rows.length < last) {
+    if (picked.turns.length >= count || rows.length < last) {
       break
     }
   }
 
-  return turns
+  // Answers whose question is no longer among the rows still go, as one turn.
+  return picked.turns.length === 0 && picked.orphan !== undefined
+    ? [picked.orphan]
+    : picked.turns
 }
 
 const keep = async ($: EngineInterface, prompt: string): Promise<void> => {
@@ -438,7 +479,10 @@ const titleOf = (
   words: Words,
   selection?: string,
 ): string => {
-  const from = (selection ?? turns.at(-1)?.asked ?? '').replace(/\s+/g, ' ')
+  const last = turns.at(-1)
+  // A turn whose question is gone is named after its answer.
+  const named = last?.isLost === true ? last.reply : last?.asked
+  const from = (selection ?? named ?? '').replace(/\s+/g, ' ')
   const head = Array.from(from.trim()).slice(0, 24).join('')
   const kind = selection === undefined ? words.titleTurns : words.titleSelection
 

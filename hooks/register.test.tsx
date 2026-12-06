@@ -621,3 +621,115 @@ test('in English, a failure is told in English', async ($, on) => {
   )
   await ui.unmount()
 })
+
+// A long conversation is compacted: the engine then holds one row of summary
+// in place of its start, and the only question may be gone with that start.
+const SUMMARY_ROW = [
+  'This session is being continued from a previous conversation that ran out of context. The summary below covers the earlier portion of the conversation.',
+  '',
+  'Summary:',
+  '1. Primary Request and Intent:',
+  '   用户想要一份学习计划。',
+  '',
+  '2. Key Technical Concepts:',
+  '   - 一些概念',
+  '',
+  '3. Files and Code Sections:',
+  '   无',
+].join('\n')
+
+test('a compacted conversation still goes, under the request its summary records', ZH, async ($, on) => {
+  const answer = `最终方案${'。'.repeat(300)}`
+  const seen = stage(on, {
+    rows: [
+      row('user', SUMMARY_ROW),
+      row('assistant', '继续处理'),
+      row('assistant', '', 1),
+      row('user', ''),
+      row('assistant', answer),
+      row('user', '<task-notification>\ndone\n</task-notification>'),
+      row('assistant', '收尾说明'),
+    ],
+  })
+  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+
+  await ui.press({ key: 'send' })
+
+  const prompt = sentPrompt(seen)
+
+  expect(prompt).toContain('最近 1 轮')
+  expect(prompt).toContain(
+    '【我】\n（这个对话很长，开头已被自动压缩，原始提问不在记录里了。下面是压缩摘要记下的最初要求。）\n用户想要一份学习计划。\n\n【Claude】\n最终方案',
+  )
+  expect(prompt).toEndWith('。\n\n收尾说明\n\n══════ 对话记录结束 ══════')
+  expect(prompt).not.toContain('继续处理')
+  expect(prompt).not.toContain('Key Technical Concepts')
+  expect(started(seen)?.argv).toContain(
+    `--title=Claude 交接：最终方案${'。'.repeat(20)}`,
+  )
+  expect(seen.toasts.at(-1)).toStartWith('已发到 Antigravity（1 轮')
+  await ui.unmount()
+})
+
+test('replies with neither a question nor a summary go under a line that says so', ZH, async ($, on) => {
+  const seen = stage(on, { rows: [row('assistant', '只有回答')] })
+  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+
+  await ui.press({ key: 'send' })
+
+  expect(sentPrompt(seen)).toContain(
+    '【我】\n（这段回复对应的提问已经不在记录里了。）\n\n【Claude】\n只有回答',
+  )
+  await ui.unmount()
+})
+
+test('what came before the first question is left out once a question is answered', ZH, async ($, on) => {
+  const seen = stage(on, {
+    rows: [
+      row('user', SUMMARY_ROW),
+      row('assistant', '压缩前的回复'),
+      row('user', '新问题'),
+      row('assistant', '新回答'),
+    ],
+  })
+  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+
+  await ui.press({ key: 'send' })
+
+  expect(sentPrompt(seen)).toContain('最近 1 轮')
+  expect(sentPrompt(seen)).toContain('【我】\n新问题\n\n【Claude】\n新回答')
+  expect(sentPrompt(seen)).not.toContain('压缩前的回复')
+  expect(sentPrompt(seen)).not.toContain('压缩摘要')
+  await ui.unmount()
+})
+
+test('the mark ahead of a reply that quotes is not sent', ZH, async ($, on) => {
+  const seen = stage(on, {
+    rows: [
+      row('user', '<!-- reply 1 -->\n> 引用的话\n\n我的回复'),
+      row('assistant', '回答'),
+    ],
+  })
+  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+
+  await ui.press({ key: 'send' })
+
+  expect(sentPrompt(seen)).toContain('【我】\n> 引用的话\n\n我的回复\n\n【Claude】\n回答')
+  expect(sentPrompt(seen)).not.toContain('<!-- reply')
+  await ui.unmount()
+})
+
+test('in English, a compacted conversation is introduced in English', async ($, on) => {
+  const seen = stage(on, {
+    rows: [row('user', SUMMARY_ROW), row('assistant', 'the answer')],
+  })
+  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+
+  await ui.press({ key: 'send' })
+
+  expect(sentPrompt(seen)).toContain(
+    '[Me]\n(This conversation is long and its start was compacted, so the question itself is no longer in the record. Below is the original request as the compaction summary records it.)\n用户想要一份学习计划。\n\n[Claude]\nthe answer',
+  )
+  expect(seen.toasts.at(-1)).toStartWith('Sent to Antigravity (1 turn, about ')
+  await ui.unmount()
+})
