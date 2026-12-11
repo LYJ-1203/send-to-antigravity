@@ -1,4 +1,5 @@
 import { expect, mock, test } from 'claude-code/testing'
+import type { Engine } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
 const BAND = {
@@ -14,6 +15,19 @@ const BAND = {
     view: {},
   },
 } as const
+
+// A session's start, where the mod reads what an earlier session chose.
+const START = { cwd: '/', surface: 'desktop', isInteractive: true } as const
+
+// The row is folded to its handle until a person opens it: mounted, then its
+// handle pressed. One press a test, since the fold is the session's.
+const opened = async ($: Engine, surface: 'terminal' | 'desktop') => {
+  const ui = await $.ui.mount({ ...BAND, surface })
+
+  await ui.press({ key: 'fold' })
+
+  return ui
+}
 
 // The desktop app's right-click menu, opened over selected text or over none.
 const MENU = {
@@ -72,8 +86,12 @@ type Stage = {
   hasHub?: boolean
   rules?: readonly string[] | 'unknown'
   isRefused?: boolean
-  // An engine with no call to mask keys, as Claude Code before 2.1.331.
+  // An engine with no call to mask keys, as an older Claude Code.
   isOutdated?: boolean
+  // What the mod's store holds from earlier sessions.
+  kept?: Readonly<Record<string, unknown>>
+  // A store that takes no write, as one whose lock is held elsewhere.
+  isStoreShut?: boolean
 }
 
 // Nothing sits beneath the plugin in a test: each hook here stands for the
@@ -85,6 +103,8 @@ const stage = (on: On, options: Stage = {}) => {
     rules = [],
     isRefused = false,
     isOutdated = false,
+    kept = {},
+    isStoreShut = false,
   } = options
   const seen = {
     clock: mock.clock(on),
@@ -93,6 +113,7 @@ const stage = (on: On, options: Stage = {}) => {
     copied: '',
     copiedOn: '',
     written: {} as Record<string, string>,
+    kept: { ...kept } as Record<string, unknown>,
   }
   const done = (exitCode: number, stdout = '') => ({
     value: {
@@ -104,6 +125,26 @@ const stage = (on: On, options: Stage = {}) => {
     },
   })
 
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('store.get', (_, e) => ({ value: seen.kept[e.key] }))
+  on('store.set', (_, e) => {
+    if (isStoreShut) {
+      throw new Error('the store is locked')
+    }
+
+    seen.kept[e.key] = e.value
+
+    return { value: undefined }
+  })
+  on('store.delete', (_, e) => {
+    if (isStoreShut) {
+      throw new Error('the store is locked')
+    }
+
+    delete seen.kept[e.key]
+
+    return { value: undefined }
+  })
   on('session.messages', () => ({ value: [...rows] }))
   on('session.info', () => ({
     value:
@@ -186,21 +227,38 @@ const started = (seen: ReturnType<typeof stage>) =>
 const sentPrompt = (seen: ReturnType<typeof stage>) =>
   started(seen)?.argv.at(-1) ?? ''
 
-test('the band draws both buttons on every surface', ZH, async $ => {
+test('the row is its handle alone until that is pressed, then four buttons on every surface', ZH, async ($, on) => {
+  const seen = stage(on)
+  const folded = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  const handle = await folded.find({ type: 'Button', key: 'fold' })
+
+  expect(handle?.props.label).toBe('▸ Antigravity')
+  expect(await folded.findAll({ type: 'Button' })).toHaveLength(1)
+  await folded.press({ key: 'fold' })
+  expect(seen.kept.isOpen).toBe(true)
+  await folded.unmount()
+
   for (const surface of ['terminal', 'desktop', 'vscode', 'mobile'] as const) {
     const ui = await $.ui.mount({ ...BAND, surface })
-    const send = await ui.find({ type: 'Button', key: 'send' })
-    const copy = await ui.find({ type: 'Button', key: 'copy' })
+    const labels = (await ui.findAll({ type: 'Button' })).map(
+      button => button.props.label,
+    )
 
-    expect(send?.props.label).toBe('发到 Antigravity')
-    expect(copy?.props.label).toBe('只复制')
+    expect(labels).toEqual([
+      '▾ Antigravity',
+      '发送',
+      '只复制',
+      '最近 3 轮',
+      '改要求',
+    ])
+    expect(await ui.find({ type: 'Input' })).toBeUndefined()
     await ui.unmount()
   }
 })
 
 test('a press starts an Antigravity conversation from the last three turns', ZH, async ($, on) => {
   const seen = stage(on)
-  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  const ui = await opened($, 'desktop')
 
   await ui.press({ key: 'send' })
 
@@ -231,13 +289,15 @@ test('a press starts an Antigravity conversation from the last three turns', ZH,
   expect(seen.written['/data/last-handoff.md']).toBe(prompt)
   expect(seen.runs.at(-1)?.argv).toEqual(['/usr/bin/open', '-a', 'Antigravity'])
   expect(seen.toasts.at(-1)).toStartWith('已发到 Antigravity（3 轮')
-  expect((await ui.find({ type: 'Text' }))?.text).toStartWith('已发到 Antigravity')
+  expect((await ui.find({ type: 'Text', text: /已发到/ }))?.text).toStartWith(
+    '已发到 Antigravity',
+  )
   await ui.unmount()
 })
 
 test('the copy button puts the same text on the clipboard and sends nothing', ZH, async ($, on) => {
   const seen = stage(on)
-  const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  const ui = await opened($, 'terminal')
 
   await ui.press({ key: 'copy' })
 
@@ -256,7 +316,7 @@ test(
   { options: { language: 'zh', turns: 1, ask: '翻译成英文。' } },
   async ($, on) => {
     const seen = stage(on)
-    const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+    const ui = await opened($, 'desktop')
 
     await ui.press({ key: 'send' })
 
@@ -339,7 +399,7 @@ test('a right-click on no selection adds no row to the menu', ZH, async $ => {
 
 test('progress notes before tool calls are left out of an answered turn', ZH, async ($, on) => {
   const seen = stage(on)
-  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  const ui = await opened($, 'desktop')
 
   await ui.press({ key: 'send' })
 
@@ -359,7 +419,7 @@ test('a long text before a tool call stays, as an answer', ZH, async ($, on) => 
       row('assistant', '短结论'),
     ],
   })
-  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  const ui = await opened($, 'desktop')
 
   await ui.press({ key: 'send' })
 
@@ -378,7 +438,7 @@ test('a question Claude is still working on is left out behind an answered one',
       row('user', ''),
     ],
   })
-  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  const ui = await opened($, 'desktop')
 
   await ui.press({ key: 'send' })
 
@@ -398,7 +458,7 @@ test('with no answer anywhere yet, the progress notes are what is sent', ZH, asy
       row('user', ''),
     ],
   })
-  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  const ui = await opened($, 'desktop')
 
   await ui.press({ key: 'send' })
 
@@ -408,19 +468,19 @@ test('with no answer anywhere yet, the progress notes are what is sent', ZH, asy
 
 test('the outcome leaves the band after a while', ZH, async ($, on) => {
   const seen = stage(on)
-  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  const ui = await opened($, 'desktop')
 
   await ui.press({ key: 'send' })
-  expect(await ui.find({ type: 'Text' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /已发到/ })).toBeDefined()
 
   await seen.clock.advance(20000)
-  expect(await ui.find({ type: 'Text' })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /已发到/ })).toBeUndefined()
   await ui.unmount()
 })
 
 test('with Antigravity neither running nor starting, the text is only copied', ZH, async ($, on) => {
   const seen = stage(on, { hasHub: false })
-  const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  const ui = await opened($, 'terminal')
 
   await ui.press({ key: 'send' })
 
@@ -440,7 +500,7 @@ for (const rules of [['zdr'], 'unknown'] as const) {
 
   test(`under ${name}, nothing is sent`, ZH, async ($, on) => {
     const seen = stage(on, { rules })
-    const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+    const ui = await opened($, 'desktop')
 
     await ui.press({ key: 'send' })
 
@@ -453,7 +513,7 @@ for (const rules of [['zdr'], 'unknown'] as const) {
 
 test('a refusal from Antigravity is told with its reason', ZH, async ($, on) => {
   const seen = stage(on, { isRefused: true })
-  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  const ui = await opened($, 'desktop')
 
   await ui.press({ key: 'send' })
 
@@ -466,7 +526,7 @@ test('a refusal from Antigravity is told with its reason', ZH, async ($, on) => 
 
 test('an engine that cannot mask keys sends and copies nothing, and says so', ZH, async ($, on) => {
   const seen = stage(on, { isOutdated: true })
-  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  const ui = await opened($, 'desktop')
 
   await ui.press({ key: 'send' })
 
@@ -486,7 +546,7 @@ test('a long conversation is cut to what fits, newest kept', ZH, async ($, on) =
       row('assistant', `${long}结论在最后`),
     ],
   })
-  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  const ui = await opened($, 'desktop')
 
   await ui.press({ key: 'send' })
 
@@ -502,7 +562,7 @@ test('a long conversation is cut to what fits, newest kept', ZH, async ($, on) =
 
 test('a session with no answered question sends nothing', ZH, async ($, on) => {
   const seen = stage(on, { rows: [row('user', '刚问的问题')] })
-  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  const ui = await opened($, 'desktop')
 
   await ui.press({ key: 'send' })
 
@@ -514,13 +574,20 @@ test('a session with no answered question sends nothing', ZH, async ($, on) => {
 
 // English: what the mod speaks when `language` is left alone.
 
-test('with no language chosen, the buttons and the menu row read in English', async $ => {
-  const band = await $.ui.mount({ ...BAND, surface: 'desktop' })
-  const send = await band.find({ type: 'Button', key: 'send' })
-  const copy = await band.find({ type: 'Button', key: 'copy' })
+test('with no language chosen, the buttons and the menu row read in English', async ($, on) => {
+  stage(on)
+  const band = await opened($, 'desktop')
+  const labels = (await band.findAll({ type: 'Button' })).map(
+    button => button.props.label,
+  )
 
-  expect(send?.props.label).toBe('Send to Antigravity')
-  expect(copy?.props.label).toBe('Copy only')
+  expect(labels).toEqual([
+    '▾ Antigravity',
+    'Send',
+    'Copy only',
+    'Last 3 turns',
+    'Edit request',
+  ])
   await band.unmount()
 
   const menu = await $.ui.mount({
@@ -535,7 +602,7 @@ test('with no language chosen, the buttons and the menu row read in English', as
 
 test('in English, a press sends the turns under English words', async ($, on) => {
   const seen = stage(on)
-  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  const ui = await opened($, 'desktop')
 
   await ui.press({ key: 'send' })
 
@@ -562,7 +629,7 @@ test(
   { options: { turns: 1 } },
   async ($, on) => {
     const seen = stage(on)
-    const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+    const ui = await opened($, 'desktop')
 
     await ui.press({ key: 'copy' })
 
@@ -600,7 +667,7 @@ test(
   { options: { ask: 'Translate it into French.' } },
   async ($, on) => {
     const seen = stage(on)
-    const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+    const ui = await opened($, 'desktop')
 
     await ui.press({ key: 'send' })
 
@@ -612,7 +679,7 @@ test(
 
 test('in English, a failure is told in English', async ($, on) => {
   const seen = stage(on, { hasHub: false })
-  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  const ui = await opened($, 'desktop')
 
   await ui.press({ key: 'send' })
 
@@ -651,7 +718,7 @@ test('a compacted conversation still goes, under the request its summary records
       row('assistant', '收尾说明'),
     ],
   })
-  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  const ui = await opened($, 'desktop')
 
   await ui.press({ key: 'send' })
 
@@ -673,7 +740,7 @@ test('a compacted conversation still goes, under the request its summary records
 
 test('replies with neither a question nor a summary go under a line that says so', ZH, async ($, on) => {
   const seen = stage(on, { rows: [row('assistant', '只有回答')] })
-  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  const ui = await opened($, 'desktop')
 
   await ui.press({ key: 'send' })
 
@@ -692,7 +759,7 @@ test('what came before the first question is left out once a question is answere
       row('assistant', '新回答'),
     ],
   })
-  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  const ui = await opened($, 'desktop')
 
   await ui.press({ key: 'send' })
 
@@ -710,7 +777,7 @@ test('the mark ahead of a reply that quotes is not sent', ZH, async ($, on) => {
       row('assistant', '回答'),
     ],
   })
-  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  const ui = await opened($, 'desktop')
 
   await ui.press({ key: 'send' })
 
@@ -723,7 +790,7 @@ test('in English, a compacted conversation is introduced in English', async ($, 
   const seen = stage(on, {
     rows: [row('user', SUMMARY_ROW), row('assistant', 'the answer')],
   })
-  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  const ui = await opened($, 'desktop')
 
   await ui.press({ key: 'send' })
 
@@ -732,4 +799,316 @@ test('in English, a compacted conversation is introduced in English', async ($, 
   )
   expect(seen.toasts.at(-1)).toStartWith('Sent to Antigravity (1 turn, about ')
   await ui.unmount()
+})
+
+// The row's own controls: its fold, the turns that go, and the request.
+
+test('pressing the handle again folds the row and closes its field', ZH, async ($, on) => {
+  const seen = stage(on)
+  const ui = await opened($, 'desktop')
+
+  await ui.press({ key: 'edit' })
+  expect(await ui.find({ type: 'Input', key: 'ask' })).toBeDefined()
+
+  await ui.press({ key: 'fold' })
+  expect(await ui.findAll({ type: 'Button' })).toHaveLength(1)
+  expect(await ui.find({ type: 'Input' })).toBeUndefined()
+  expect(seen.kept.isOpen).toBe(false)
+
+  await ui.press({ key: 'fold' })
+  expect(await ui.findAll({ type: 'Button' })).toHaveLength(5)
+  expect(await ui.find({ type: 'Input' })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('each press of the turns button takes the next step, kept and sent', ZH, async ($, on) => {
+  const seen = stage(on)
+  const ui = await opened($, 'desktop')
+  const label = async () =>
+    (await ui.find({ type: 'Button', key: 'turns' }))?.props.label
+
+  await ui.press({ key: 'turns' })
+  expect(await label()).toBe('最近 5 轮')
+  expect(seen.kept.turns).toEqual({ value: 5, over: 3 })
+  expect((await ui.find({ type: 'Text', text: /以后发/ }))?.text).toBe(
+    '以后发最近 5 轮。',
+  )
+  expect(seen.toasts).toEqual([])
+
+  // Four answered turns are all this conversation has.
+  await ui.press({ key: 'send' })
+  expect(sentPrompt(seen)).toContain('最近 4 轮')
+  expect(sentPrompt(seen)).toContain('【我】\n最早的问题\n\n【Claude】\n最早的回答')
+
+  await ui.press({ key: 'turns' })
+  expect(await label()).toBe('最近 10 轮')
+  await ui.press({ key: 'turns' })
+  expect(await label()).toBe('最近 1 轮')
+  expect(seen.kept.turns).toEqual({ value: 1, over: 3 })
+
+  await ui.press({ key: 'copy' })
+  expect(seen.copied).toContain('最近 1 轮')
+  expect(seen.copied).not.toContain('第二个问题')
+  await ui.unmount()
+})
+
+test(
+  'a turns setting between two steps moves on to the next step',
+  { options: { language: 'zh', turns: 7 } },
+  async ($, on) => {
+    const seen = stage(on)
+    const ui = await opened($, 'desktop')
+    const label = async () =>
+      (await ui.find({ type: 'Button', key: 'turns' }))?.props.label
+
+    expect(await label()).toBe('最近 7 轮')
+    await ui.press({ key: 'turns' })
+    expect(await label()).toBe('最近 10 轮')
+    expect(seen.kept.turns).toEqual({ value: 10, over: 7 })
+    await ui.unmount()
+  },
+)
+
+test('a right-click sends the selection with as many turns as the row chose', ZH, async ($, on) => {
+  const seen = stage(on)
+  const band = await opened($, 'desktop')
+
+  await band.press({ key: 'turns' })
+  await band.press({ key: 'turns' })
+  await band.press({ key: 'turns' })
+  await band.unmount()
+
+  const menu = await $.ui.mount({
+    ...MENU,
+    props: { selection: { text: '一段话' } },
+  })
+
+  await menu.press({ key: 'explain' })
+
+  expect(sentPrompt(seen)).toContain('后面附了最近 1 轮')
+  expect(sentPrompt(seen)).not.toContain('第二个问题')
+  await menu.unmount()
+})
+
+test('the request written in the field is kept and sent', ZH, async ($, on) => {
+  const seen = stage(on)
+  const ui = await opened($, 'desktop')
+
+  await ui.press({ key: 'edit' })
+
+  const field = await ui.find({ type: 'Input', key: 'ask' })
+  const cancel = await ui.find({ type: 'Button', key: 'edit' })
+
+  expect(field?.props.value).toContain(DEFAULT_ASK)
+  expect(field?.props.rows).toBe(3)
+  expect(cancel?.props.label).toBe('取消')
+
+  await ui.input({ key: 'ask', text: '  翻译成英文。 ' })
+
+  expect(await ui.find({ type: 'Input' })).toBeUndefined()
+  expect(seen.kept.ask).toEqual({ value: '翻译成英文。', over: '' })
+  expect(await ui.find({ type: 'Text', text: /要求已保存。/ })).toBeDefined()
+
+  await ui.press({ key: 'send' })
+  expect(sentPrompt(seen)).toContain('\n\n翻译成英文。\n\n')
+  expect(sentPrompt(seen)).not.toContain(DEFAULT_ASK)
+
+  // The field opens on what was written.
+  await ui.press({ key: 'edit' })
+  expect((await ui.find({ type: 'Input', key: 'ask' }))?.props.value).toBe(
+    '翻译成英文。',
+  )
+  await ui.unmount()
+})
+
+test('Cancel closes the field and leaves the request as it was', ZH, async ($, on) => {
+  const seen = stage(on)
+  const ui = await opened($, 'desktop')
+
+  await ui.press({ key: 'edit' })
+  await ui.press({ key: 'edit' })
+
+  expect(await ui.find({ type: 'Input' })).toBeUndefined()
+  expect((await ui.find({ type: 'Button', key: 'edit' }))?.props.label).toBe(
+    '改要求',
+  )
+  expect('ask' in seen.kept).toBe(false)
+
+  await ui.press({ key: 'copy' })
+  expect(seen.copied).toContain(DEFAULT_ASK)
+  await ui.unmount()
+})
+
+test('a request too long for the field is not saved, and the field stays', ZH, async ($, on) => {
+  const seen = stage(on)
+  const ui = await opened($, 'desktop')
+
+  await ui.press({ key: 'edit' })
+  await ui.input({ key: 'ask', text: '长'.repeat(2001) })
+
+  expect('ask' in seen.kept).toBe(false)
+  expect(await ui.find({ type: 'Input', key: 'ask' })).toBeDefined()
+  expect(
+    await ui.find({ type: 'Text', text: /要求太长（最多 2000 字），没有保存。/ }),
+  ).toBeDefined()
+  await ui.unmount()
+})
+
+test('a session starts with what an earlier one chose', ZH, async ($, on) => {
+  const seen = stage(on, {
+    kept: {
+      turns: { value: 1, over: 3 },
+      ask: { value: '只说结论。', over: '' },
+      isOpen: true,
+    },
+  })
+
+  await $.session.start(START)
+
+  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  const turns = await ui.find({ type: 'Button', key: 'turns' })
+
+  expect(turns?.props.label).toBe('最近 1 轮')
+
+  await ui.press({ key: 'send' })
+  expect(sentPrompt(seen)).toContain('最近 1 轮')
+  expect(sentPrompt(seen)).toContain('\n\n只说结论。\n\n')
+  expect(sentPrompt(seen)).not.toContain(DEFAULT_ASK)
+  await ui.unmount()
+})
+
+test('an emptied field brings back the default request', ZH, async ($, on) => {
+  const seen = stage(on, {
+    kept: { ask: { value: '旧要求。', over: '' }, isOpen: true },
+  })
+
+  await $.session.start(START)
+
+  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+
+  await ui.press({ key: 'edit' })
+  expect((await ui.find({ type: 'Input', key: 'ask' }))?.props.value).toBe(
+    '旧要求。',
+  )
+
+  await ui.input({ key: 'ask', text: '   ' })
+
+  expect('ask' in seen.kept).toBe(false)
+  expect(await ui.find({ type: 'Text', text: /已恢复默认要求。/ })).toBeDefined()
+
+  await ui.press({ key: 'copy' })
+  expect(seen.copied).toContain(DEFAULT_ASK)
+  expect(seen.copied).not.toContain('旧要求。')
+  await ui.unmount()
+})
+
+test(
+  'a setting changed since the row chose counts again',
+  { options: { language: 'zh', turns: 2, ask: '新设置的要求。' } },
+  async ($, on) => {
+    const seen = stage(on, {
+      kept: {
+        turns: { value: 5, over: 3 },
+        ask: { value: '旧要求。', over: '' },
+        isOpen: true,
+      },
+    })
+
+    await $.session.start(START)
+
+    const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+    const turns = await ui.find({ type: 'Button', key: 'turns' })
+
+    expect(turns?.props.label).toBe('最近 2 轮')
+
+    await ui.press({ key: 'send' })
+    expect(sentPrompt(seen)).toContain('最近 2 轮')
+    expect(sentPrompt(seen)).toContain('\n\n新设置的要求。\n\n')
+    expect(sentPrompt(seen)).not.toContain('旧要求。')
+    // The older choices are forgotten: a setting put back would not wake them.
+    expect(seen.kept).toEqual({ isOpen: true })
+    await ui.unmount()
+  },
+)
+
+test('what the store holds in another form is passed over', ZH, async ($, on) => {
+  stage(on, { kept: { turns: 5, ask: ['x'], isOpen: 'yes' } })
+
+  await $.session.start(START)
+
+  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+
+  expect(await ui.findAll({ type: 'Button' })).toHaveLength(1)
+  await ui.press({ key: 'fold' })
+  expect((await ui.find({ type: 'Button', key: 'turns' }))?.props.label).toBe(
+    '最近 3 轮',
+  )
+  await ui.unmount()
+})
+
+test('a choice the store refuses stands in this conversation, and that is said', ZH, async ($, on) => {
+  const seen = stage(on, { isStoreShut: true })
+  const ui = await opened($, 'desktop')
+
+  await ui.press({ key: 'turns' })
+
+  expect((await ui.find({ type: 'Button', key: 'turns' }))?.props.label).toBe(
+    '最近 5 轮',
+  )
+  expect(
+    await ui.find({ type: 'Text', text: /只在这个对话里生效，没能保存给以后的对话。/ }),
+  ).toBeDefined()
+  expect(seen.kept).toEqual({})
+
+  await ui.press({ key: 'copy' })
+  expect(seen.copied).toContain('最近 4 轮')
+  await ui.unmount()
+})
+
+test('in English, the row says what a press of its controls did', async ($, on) => {
+  const seen = stage(on)
+  const ui = await opened($, 'desktop')
+  const said = async (words: RegExp) =>
+    (await ui.find({ type: 'Text', text: words }))?.text
+
+  await ui.press({ key: 'turns' })
+  expect(await said(/From now on/)).toBe('From now on the last 5 turns go.')
+  await ui.press({ key: 'turns' })
+  await ui.press({ key: 'turns' })
+  expect(await said(/From now on/)).toBe('From now on the last 1 turn goes.')
+
+  await ui.press({ key: 'edit' })
+  expect((await ui.find({ type: 'Button', key: 'edit' }))?.props.label).toBe(
+    'Cancel',
+  )
+  expect((await ui.find({ type: 'Input', key: 'ask' }))?.props.label).toBe(
+    'Request',
+  )
+
+  await ui.input({ key: 'ask', text: 'Translate it into French.' })
+  expect(await said(/Request saved/)).toBe('Request saved.')
+  expect(seen.kept.ask).toEqual({ value: 'Translate it into French.', over: '' })
+  await ui.unmount()
+})
+
+test('the open field is drawn on every surface, small text and all', ZH, async ($, on) => {
+  stage(on)
+  const first = await opened($, 'desktop')
+
+  await first.press({ key: 'edit' })
+  await first.unmount()
+
+  for (const surface of ['terminal', 'desktop', 'vscode', 'mobile'] as const) {
+    const ui = await $.ui.mount({ ...BAND, surface })
+    const field = await ui.find({ type: 'Input', key: 'ask' })
+    const send = await ui.find({ type: 'Button', key: 'send' })
+
+    expect(field?.props.label).toBe('要求')
+    expect(field?.props.submitLabel).toBe('保存')
+    expect(await ui.find({ type: 'Text', text: /回车保存/ })).toBeDefined()
+    // Only the desktop app's buttons are drawn plain: its plain is its small.
+    expect(send?.props.plain).toBe(surface === 'desktop' ? true : undefined)
+    expect(send?.text).toBe('发送')
+    await ui.unmount()
+  }
 })

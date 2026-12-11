@@ -1,8 +1,8 @@
 {
   "name": "send-to-antigravity",
   "displayName": "Send to Antigravity",
-  "version": "1.1.1",
-  "description": "Buttons above the prompt that send the recent conversation to a new Antigravity conversation, or copy it for any other agent; a right-click item sends only the selected text. No model turn. 一键把最近几轮对话发到 Antigravity，或只复制；右键可以只发选中的文字。不经过模型。",
+  "version": "1.2.0",
+  "description": "A small foldable row above the prompt that sends the recent conversation to a new Antigravity conversation, or copies it for any other agent; its buttons set how many turns go and what is asked. A right-click item sends only the selected text. No model turn. 输入框上方一栏可折叠的小按钮：把最近几轮对话发到 Antigravity，或只复制；发几轮、附什么要求都能在这一栏里改。右键可以只发选中的文字。不经过模型。",
   "author": {
     "name": "LYJ-1203"
   },
@@ -18,13 +18,13 @@
     "turns": {
       "type": "number",
       "title": "Turns / 发几轮",
-      "description": "How many recent turns to include, 1 to 10. 每次带上最近几轮对话，1 到 10。",
+      "description": "How many recent turns to include, 1 to 10. The row's own button changes it too; whichever was changed last applies. 每次带上最近几轮对话，1 到 10。那一栏里的按钮也能改，以最后改的为准。",
       "default": 3
     },
     "ask": {
       "type": "string",
       "title": "Request / 请它做什么",
-      "description": "What the other agent is asked to do with the conversation. Leave it unset for the default: explain the last Claude reply in plain language. 两个按钮附带的要求；不填就用默认的（用大白话重讲最后一条回复）。"
+      "description": "What the other agent is asked to do with the conversation. Leave it unset for the default: explain the last Claude reply in plain language. The row's own field changes it too; whichever was changed last applies. 发送和只复制附带的要求；不填就用默认的（用大白话重讲最后一条回复）。那一栏里的输入框也能改，以最后改的为准。"
     },
     "selection_ask": {
       "type": "string",

@@ -12,6 +12,10 @@ import type { HandoffNote } from '../types'
 // What a person may change (plugin.json's `userConfig`), and its bounds.
 const TURNS = 3
 const MAX_TURNS = 10
+// The row's own button for the turns: each press takes the next of these.
+const TURN_STEPS = [1, 2, 3, 5, 10]
+// The longest request the row's own field keeps, in characters.
+const MAX_ASK = 2000
 // How much goes out, in characters of text.
 const MAX_PROMPT = 60000
 const MAX_ASKED = 8000
@@ -24,13 +28,39 @@ const WINDOWS = [40, 160, 640]
 const BRIEF = 280
 // How long the outcome of a press stays beside the buttons.
 const NOTE_MS = 20000
+// The oldest Claude Code the mod was run on: what a failed call is told to need.
+const NEEDS = '2.1.341'
 
 const note = atom({ plugin: 'send-to-antigravity', key: 'note' } as const, null)
+// What the row's own controls chose, in place of the settings; null: not yet.
+const pickedTurns = atom(
+  { plugin: 'send-to-antigravity', key: 'turns' } as const,
+  null,
+)
+const ownAsk = atom({ plugin: 'send-to-antigravity', key: 'ask' } as const, null)
+// The row is folded to its handle until the person opens it.
+const isOpen = atom(
+  { plugin: 'send-to-antigravity', key: 'isOpen' } as const,
+  false,
+)
+const isEditing = atom(
+  { plugin: 'send-to-antigravity', key: 'isEditing' } as const,
+  false,
+)
 
 // Every word a person or the other agent reads, once for each language.
 type Words = {
+  handle: string
   send: string
   copy: string
+  edit: string
+  cancel: string
+  askLabel: string
+  askHint: string
+  save: string
+  askSaved: string
+  askReset: string
+  notKept: string
   menu: string
   menuHint: string
   sending: string
@@ -57,6 +87,9 @@ type Words = {
   notCopied: string
   fromSummary: string
   noQuestion: string
+  turnsLabel: (turns: number) => string
+  turnsSet: (turns: number) => string
+  askTooLong: (max: number) => string
   introTurns: (turns: number) => string
   introSelection: (turns: number) => string
   cutBefore: (chars: number) => string
@@ -75,8 +108,19 @@ const plural = (n: number, word: string): string =>
   `${n} ${word}${n === 1 ? '' : 's'}`
 
 const EN: Words = {
-  send: 'Send to Antigravity',
+  handle: 'Antigravity',
+  send: 'Send',
   copy: 'Copy only',
+  edit: 'Edit request',
+  cancel: 'Cancel',
+  askLabel: 'Request',
+  askHint:
+    'Enter saves it for every conversation. An empty field brings back the default.',
+  save: 'save',
+  askSaved: 'Request saved.',
+  askReset: 'The request is the default again.',
+  notKept:
+    'Changed in this conversation only: it could not be saved for later ones.',
   menu: 'Send selection to Antigravity',
   menuHint: 'Asks about this part only, with the recent turns as background',
   sending: 'Sending…',
@@ -106,6 +150,11 @@ const EN: Words = {
   fromSummary:
     '(This conversation is long and its start was compacted, so the question itself is no longer in the record. Below is the original request as the compaction summary records it.)',
   noQuestion: '(The question behind this reply is no longer in the record.)',
+  turnsLabel: turns => `Last ${plural(turns, 'turn')}`,
+  turnsSet: turns =>
+    `From now on the last ${plural(turns, 'turn')} ${turns === 1 ? 'goes' : 'go'}.`,
+  askTooLong: max =>
+    `That request is too long (${max} characters at most), so it was not saved.`,
   introTurns: turns =>
     `Below is part of a conversation I had in Claude Code (the last ${plural(turns, 'turn')}, text only, no tool output).`,
   introSelection: turns =>
@@ -127,12 +176,21 @@ const EN: Words = {
   copied: (turns, chars) =>
     `Copied (${plural(turns, 'turn')}, about ${chars} characters), ready to paste into another agent.`,
   failed: (why, isOutdated) =>
-    `It did not work (${why}).${isOutdated ? ' Claude Code may be too old: 2.1.331 or newer is needed.' : ''}`,
+    `It did not work (${why}).${isOutdated ? ` Claude Code may be too old: ${NEEDS} or newer is needed.` : ''}`,
 }
 
 const ZH: Words = {
-  send: '发到 Antigravity',
+  handle: 'Antigravity',
+  send: '发送',
   copy: '只复制',
+  edit: '改要求',
+  cancel: '取消',
+  askLabel: '要求',
+  askHint: '回车保存，以后每个对话都用它；清空后回车，恢复默认。',
+  save: '保存',
+  askSaved: '要求已保存。',
+  askReset: '已恢复默认要求。',
+  notKept: '只在这个对话里生效，没能保存给以后的对话。',
   menu: '把选中的文字发到 Antigravity',
   menuHint: '只问这一段，附最近几轮对话作背景',
   sending: '正在发送…',
@@ -162,6 +220,9 @@ const ZH: Words = {
   fromSummary:
     '（这个对话很长，开头已被自动压缩，原始提问不在记录里了。下面是压缩摘要记下的最初要求。）',
   noQuestion: '（这段回复对应的提问已经不在记录里了。）',
+  turnsLabel: turns => `最近 ${turns} 轮`,
+  turnsSet: turns => `以后发最近 ${turns} 轮。`,
+  askTooLong: max => `要求太长（最多 ${max} 字），没有保存。`,
   introTurns: turns =>
     `下面是我在 Claude Code 里的一段对话记录（最近 ${turns} 轮，只有文字，不含工具输出）。`,
   introSelection: turns =>
@@ -180,10 +241,17 @@ const ZH: Words = {
   copied: (turns, chars) =>
     `已复制（${turns} 轮，约 ${chars} 字），可以粘贴到其它 Agent。`,
   failed: (why, isOutdated) =>
-    `没成功（${why}）。${isOutdated ? '可能是 Claude Code 版本太旧，需要 2.1.331 或更新。' : ''}`,
+    `没成功（${why}）。${isOutdated ? `可能是 Claude Code 版本太旧，需要 ${NEEDS} 或更新。` : ''}`,
 }
 
-type Settings = { turns: number; ask: string; selectionAsk: string; words: Words }
+// `setAsk`: the request as the settings hold it, empty where they hold none.
+type Settings = {
+  turns: number
+  ask: string
+  setAsk: string
+  selectionAsk: string
+  words: Words
+}
 // `isLost`: the question itself is not among the rows; `asked` is then what a
 // compaction summary recorded of the request, or nothing.
 type Turn = { asked: string; reply: string; isLost?: true }
@@ -209,6 +277,7 @@ const settingsOf = (options: PluginOptions): Settings => {
   return {
     turns: turns >= 1 ? Math.min(turns, MAX_TURNS) : TURNS,
     ask: filled(options.ask, words.ask),
+    setAsk: filled(options.ask, ''),
     selectionAsk: filled(options.selection_ask, words.selectionAsk),
     words,
   }
@@ -718,6 +787,167 @@ const copyOnly = async (
 const show = ($: EngineInterface, text: HandoffNote) =>
   update($, note, () => text)
 
+// Says an outcome beside the buttons; it leaves by itself, unless a newer one
+// replaced it.
+const tell = async ($: EngineInterface, text: string): Promise<void> => {
+  await show($, text)
+
+  try {
+    $.clock.after(NOTE_MS, () => {
+      update($, note, shown => (shown === text ? null : shown)).catch(
+        () => undefined,
+      )
+    })
+  } catch {
+    // No timer: the outcome stays until the next press.
+  }
+}
+
+// Keeps a choice, or with no value forgets it; false where the store refused,
+// and the choice then stands in this session alone.
+const keepChoice = async (
+  $: EngineInterface,
+  key: string,
+  value?: unknown,
+): Promise<boolean> => {
+  try {
+    await (value === undefined ? $.store.delete(key) : $.store.set(key, value))
+
+    return true
+  } catch {
+    return false
+  }
+}
+
+// What the row's own controls chose is kept for the sessions after this one,
+// each choice beside the setting it stood in for. A setting the person has
+// changed since counts again and the choice is forgotten, so whichever of the
+// two was changed last decides.
+const keptChoice = async (
+  $: EngineInterface,
+  key: string,
+  setting: unknown,
+): Promise<unknown> => {
+  const stored = await $.store.get(key)
+
+  if (typeof stored !== 'object' || stored === null) {
+    return undefined
+  }
+
+  const { value, over } = stored as { value?: unknown; over?: unknown }
+
+  if (over === setting) {
+    return value
+  }
+
+  await keepChoice($, key)
+
+  return undefined
+}
+
+// At a session's start: what an earlier session's row chose.
+const restore = async (
+  $: EngineInterface,
+  settings: Settings,
+): Promise<void> => {
+  const turns = await keptChoice($, 'turns', settings.turns)
+  const ask = await keptChoice($, 'ask', settings.setAsk)
+  const wasOpen = await $.store.get('isOpen')
+  const isStep = typeof turns === 'number' && TURN_STEPS.includes(turns)
+  const isAsk = typeof ask === 'string' && ask.trim() !== ''
+
+  await update($, pickedTurns, () => (isStep ? turns : null))
+  await update($, ownAsk, () => (isAsk ? ask : null))
+  await update($, isOpen, () => wasOpen === true)
+}
+
+// The settings as a press finds them: the row's own choices over the rest.
+const live = async (
+  $: EngineInterface,
+  settings: Settings,
+): Promise<Settings> => ({
+  ...settings,
+  turns: (await read($, pickedTurns)) ?? settings.turns,
+  ask: (await read($, ownAsk)) ?? settings.ask,
+})
+
+// Folds the row to its handle, or opens it; a field left open is closed.
+const fold = async ($: EngineInterface): Promise<void> => {
+  const open = await update($, isOpen, was => !was)
+
+  if (!open) {
+    await update($, isEditing, () => false)
+  }
+
+  await keepChoice($, 'isOpen', open)
+}
+
+// One press takes the next step of turns, and from the last the first again.
+const stepTurns = async (
+  $: EngineInterface,
+  settings: Settings,
+): Promise<void> => {
+  const { words } = settings
+  const now = (await read($, pickedTurns)) ?? settings.turns
+  const next = TURN_STEPS.find(step => step > now) ?? 1
+
+  await update($, pickedTurns, () => next)
+
+  const isKept = await keepChoice($, 'turns', {
+    value: next,
+    over: settings.turns,
+  })
+
+  await tell($, isKept ? words.turnsSet(next) : words.notKept)
+}
+
+// The request as the person wrote it in the row's field. Nothing written, or
+// the default itself, hands the request back to the settings.
+const writeAsk = async (
+  $: EngineInterface,
+  settings: Settings,
+  text: string,
+): Promise<void> => {
+  const { words } = settings
+  const ask = text.trim()
+
+  if (count(ask) > MAX_ASK) {
+    return tell($, words.askTooLong(MAX_ASK))
+  }
+
+  const isOwn = ask !== '' && ask !== settings.ask
+
+  await update($, ownAsk, () => (isOwn ? ask : null))
+  await update($, isEditing, () => false)
+
+  const isKept = await keepChoice(
+    $,
+    'ask',
+    isOwn ? { value: ask, over: settings.setAsk } : undefined,
+  )
+
+  await tell(
+    $,
+    isKept ? (isOwn ? words.askSaved : words.askReset) : words.notKept,
+  )
+}
+
+// Runs a control's own work: a failure is said beside the buttons, not thrown.
+const settled = async (
+  $: EngineInterface,
+  words: Words,
+  work: () => Promise<unknown>,
+): Promise<void> => {
+  try {
+    await work()
+  } catch (error) {
+    await tell(
+      $,
+      words.failed(reason(error), error instanceof TypeError),
+    ).catch(() => undefined)
+  }
+}
+
 // A second press while one is on its way would start a second conversation.
 let isBusy = false
 
@@ -737,27 +967,16 @@ const guarded = async (
 
   isBusy = true
   const say: Say = async text => {
-    await show($, text)
+    await tell($, text)
     $.ui.toast(text)
-
-    try {
-      // The outcome leaves the band by itself, unless a newer one replaced it.
-      $.clock.after(NOTE_MS, () => {
-        update($, note, shown => (shown === text ? null : shown)).catch(
-          () => undefined,
-        )
-      })
-    } catch {
-      // No timer: the outcome stays until the next press.
-    }
   }
 
   try {
     await show($, busy)
     await work(say)
   } catch (error) {
-    // Claude Code before 2.1.331 has no call to mask keys or to read the data
-    // rules: there the press fails on a call that is not a function.
+    // An older Claude Code has no call to mask keys or to read the data rules:
+    // there the press fails on a call that is not a function.
     await say(words.failed(reason(error), error instanceof TypeError))
   } finally {
     isBusy = false
@@ -768,35 +987,121 @@ export const register: Register = (on, options) => {
   const settings = settingsOf(options)
   const { words } = settings
 
+  // What the row's controls chose in an earlier session. Where the store
+  // cannot be read, the settings stand.
+  on('session.start', async ($, e, next) => {
+    await restore($, settings).catch(() => undefined)
+
+    return next(e)
+  })
+
+  // One row: a handle that folds it, and behind the handle the four buttons.
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     if (e.props.hasSurvey) {
       return next(e)
     }
 
-    const { Box, Button, Text } = $.ui.resolve(e)
+    const { Box, Button, Input, Text } = $.ui.resolve(e)
     const shown = await read($, note)
+    const open = await read($, isOpen)
+    const editing = (await read($, isEditing)) && open
+    const turns = (await read($, pickedTurns)) ?? settings.turns
+    const ask = (await read($, ownAsk)) ?? settings.ask
+    // Small buttons: the desktop app draws a plain Button one line tall with
+    // no fill, where its usual one is a filled control half as tall again. The
+    // terminal has one size, and its brackets tell one button from the next.
+    const small = e.surface === 'desktop' ? ({ plain: true } as const) : {}
+    const handle = `${open ? '▾' : '▸'} ${words.handle}`
 
     return (
-      <Box gap={1} alignItems="center">
-        <Button
-          key="send"
-          label={words.send}
-          onPress={press =>
-            guarded($, words, words.sending, say =>
-              sendTo($, press, say, settings),
-            )
-          }
-        />
-        <Button
-          key="copy"
-          label={words.copy}
-          onPress={press =>
-            guarded($, words, words.copying, say =>
-              copyOnly($, press, say, settings),
-            )
-          }
-        />
-        {shown !== null && <Text dimColor>{shown}</Text>}
+      <Box flexDirection="column">
+        <Box gap="xs" alignItems="center" flexWrap="wrap">
+          <Button
+            key="fold"
+            plain
+            label={handle}
+            onPress={() => settled($, words, () => fold($))}
+          >
+            <Text dimColor size="caption">
+              {handle}
+            </Text>
+          </Button>
+          {open && (
+            <Button
+              key="send"
+              {...small}
+              label={words.send}
+              onPress={press =>
+                guarded($, words, words.sending, async say =>
+                  sendTo($, press, say, await live($, settings)),
+                )
+              }
+            >
+              <Text size="caption" weight="medium">
+                {words.send}
+              </Text>
+            </Button>
+          )}
+          {open && (
+            <Button
+              key="copy"
+              {...small}
+              label={words.copy}
+              onPress={press =>
+                guarded($, words, words.copying, async say =>
+                  copyOnly($, press, say, await live($, settings)),
+                )
+              }
+            >
+              <Text size="caption">{words.copy}</Text>
+            </Button>
+          )}
+          {open && (
+            <Button
+              key="turns"
+              {...small}
+              label={words.turnsLabel(turns)}
+              onPress={() => settled($, words, () => stepTurns($, settings))}
+            >
+              <Text size="caption">{words.turnsLabel(turns)}</Text>
+            </Button>
+          )}
+          {open && (
+            <Button
+              key="edit"
+              {...small}
+              label={editing ? words.cancel : words.edit}
+              onPress={() =>
+                settled($, words, () => update($, isEditing, was => !was))
+              }
+            >
+              <Text size="caption">{editing ? words.cancel : words.edit}</Text>
+            </Button>
+          )}
+          {shown !== null && (
+            <Text dimColor size="caption">
+              {shown}
+            </Text>
+          )}
+        </Box>
+        {editing && (
+          <Box flexDirection="column">
+            <Input
+              key="ask"
+              label={words.askLabel}
+              value={ask}
+              rows={3}
+              submitLabel={words.save}
+              autoFocus
+              onSubmit={text =>
+                settled($, words, () => writeAsk($, settings, text))
+              }
+            />
+            <Text dimColor size="caption">
+              {words.askHint}
+            </Text>
+          </Box>
+        )}
       </Box>
     )
   })
@@ -816,8 +1121,8 @@ export const register: Register = (on, options) => {
         <Button
           key="explain"
           onPress={press =>
-            guarded($, words, words.sending, say =>
-              sendTo($, press, say, settings, selected),
+            guarded($, words, words.sending, async say =>
+              sendTo($, press, say, await live($, settings), selected),
             )
           }
         >
